@@ -1,0 +1,111 @@
+// Ant Design 主题色
+:root {
+  --ant-primary-color: #1677ff;
+  --ant-success-color: #52c41a;
+  --ant-warning-color: #faad14;
+  --ant-danger-color: #ff4d4f;
+  --ant-info-color: #13c2c2;
+
+  --sidebar-bg: #001529;
+  --sidebar-text: #c9d1d9;
+  --sidebar-active-text: #1677ff;
+  --sidebar-hover-bg: #1f2d3d;
+  --header-bg: #ffffff;
+  --header-height: 60px;
+  --sidebar-width: 220px;
+  --sidebar-collapse-width: 64px;
+  --main-bg: #f0f2f5;
+  --card-bg: #ffffff;
+  --text-primary: #1f1f1f;
+  --text-regular: #595959;
+  --text-secondary: #8c8c8c;
+  --border-color: #f0f0f0;
+  --border-light: #fafafa;
+}
+
+// 全局重置
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html,
+body {
+  width: 100%;
+  height: 100%;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+  color: var(--text-primary);
+  background-color: var(--main-bg);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+#root {
+  width: 100%;
+  height: 100%;
+}
+
+// 滚动条美化
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(0, 0, 0, 0.15);
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(0, 0, 0, 0.3);
+}
+
+// 工具类
+.flex {
+  display: flex;
+}
+
+.flex-center {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.flex-between {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.mt-16 { margin-top: 16px; }
+.mt-24 { margin-top: 24px; }
+.mb-16 { margin-bottom: 16px; }
+.mb-24 { margin-bottom: 24px; }
+
+// Ant Design 局部样式覆盖
+.ant-card {
+  border-radius: 8px;
+}
+
+.ant-card-head {
+  border-bottom: 1px solid var(--border-color);
+}
+
+.ant-table {
+  font-size: 14px;
+}
+
+.ant-btn + .ant-btn {
+  margin-left: 8px;
+}
+
+.ant-tag {
+  border-radius: 4px;
+}

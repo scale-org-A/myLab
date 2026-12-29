@@ -1,0 +1,149 @@
+/* Google Fonts */
+@import url('https://fonts.googleapis.com/css2?family=Pacifico&family=Playfair+Display:ital,wght@0,400;0,700;0,900;1,400;1,700&family=DM+Sans:ital,wght@0,300;0,400;0,500;0,700;1,300;1,400;1,500;1,700&family=JetBrains+Mono:wght@400;500;600;700&display=swap');
+
+/* Tailwind base */
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* Custom CSS Variables - 蓝天白云大海主题 */
+:root {
+  --bg: #F5F9FC;
+  --bg-alt: #E8F4FD;
+  --bg-card: #FFFFFF;
+  --ink: #1B3A4B;
+  --ink-light: #4A7C96;
+  --ink-muted: #8BB8C8;
+  --accent: #5BA4E6;
+  --accent-light: rgba(91, 164, 230, 0.12);
+  --accent-dark: #3A8BD4;
+  --accent-secondary: #2EC4B6;
+  --accent-coral: #FF6B6B;
+  --border: #D0E8F5;
+  --font-display: 'Playfair Display', Georgia, serif;
+  --font-body: 'DM Sans', system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono', 'Courier New', monospace;
+  --max-w: 1200px;
+  --nav-h: 64px;
+}
+
+/* Base Styles */
+*, *::before, *::after {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+::selection {
+  background: var(--accent);
+  color: #fff;
+}
+
+html {
+  scroll-behavior: smooth;
+  font-size: 16px;
+}
+
+body {
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--font-body);
+  font-weight: 300;
+  line-height: 1.7;
+  overflow-x: hidden;
+}
+
+/* Ocean wave grain texture */
+body::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='400' height='400'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.65' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='400' height='400' filter='url(%23n)' opacity='0.025'/%3E%3C/svg%3E");
+  pointer-events: none;
+  z-index: 9999;
+}
+
+a {
+  color: inherit;
+  text-decoration: none;
+}
+
+::-webkit-scrollbar {
+  width: 5px;
+}
+
+::-webkit-scrollbar-track {
+  background: var(--bg-alt);
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(91, 164, 230, 0.4);
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--accent);
+}
+
+/* Animation Keyframes */
+@keyframes rotate {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+@keyframes float {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-8px); }
+}
+
+@keyframes markerPulse {
+  0% { transform: translate(-50%, 0) scale(0.5); opacity: 0.9; }
+  100% { transform: translate(-50%, 0) scale(2.5); opacity: 0; }
+}
+
+@keyframes barFlow {
+  0% { background-position: 0% 0%; }
+  50% { background-position: 100% 0%; }
+  100% { background-position: 0% 0%; }
+}
+
+@keyframes slideIn {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(0); }
+}
+
+@keyframes slideOut {
+  from { transform: translateX(0); }
+  to { transform: translateX(-100%); }
+}
+
+@keyframes gameMarqueeScroll {
+  from { transform: translateX(0); }
+  to { transform: translateX(-50%); }
+}
+
+@keyframes shimmerSlide {
+  0% { transform: translateX(-100%); }
+  60% { transform: translateX(100%); }
+  100% { transform: translateX(100%); }
+}
+
+@keyframes linkedBubbleFloat {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-10px); }
+}
+
+/* ════════════════════════════════════════
+   HERO CINEMA — 蓝天白云大海主题
+   适配海天一色的清新风格
+════════════════════════════════════════ */
+:root {
+  --hero-wordmark-stroke: rgba(255, 255, 255, 0.98);
+  --hero-wordmark-stroke-mid: rgba(220, 240, 255, 0.96);
+  --hero-wordmark-stroke-end: rgba(255, 255, 255, 0.94);
+  --hero-wordmark-fill: rgba(245, 249, 255, 0.62);
+  --hero-wordmark-fill-mid: rgba(200, 230, 255, 0.5);
+  --hero-wordmark-fill-end: rgba(255, 255, 255, 0.46);
+  --hero-wordmark-glow: rgba(91, 164, 230, 0.86);
+  --hero-wordmark-veil: rgba(27, 73, 101, 0.2);
+}

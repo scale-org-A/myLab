@@ -1,0 +1,157 @@
+// ============================================================
+// MyBlog CD：手动选择 CI 产生的不可变 tag，从本机 Registry 拉取并部署。
+// CD 不执行镜像构建；Jenkins 需加入 myblog-cicd 网络并安装 curl、jq、flock。
+// ============================================================
+pipeline {
+    agent any
+
+    parameters {
+        string(name: 'IMAGE_TAG',
+               defaultValue: '',
+               description: '必填，格式：yyyyMMdd-HHmmss-7位GitSHA')
+    }
+
+    options {
+        timestamps()
+        disableConcurrentBuilds()
+        buildDiscarder(logRotator(numToKeepStr: '20'))
+    }
+
+    environment {
+        REGISTRY_HOST = '127.0.0.1:5000'
+        REGISTRY_API_HOST = 'registry:5000'
+        REGISTRY_CONTAINER = 'myblog-registry'
+        REGISTRY_LOCK = '/var/jenkins_home/locks/myblog-registry.lock'
+        DEPLOY_STATE_FILE = '/var/jenkins_home/deploy-state/myblog-current-release'
+        DEPLOY_COMPOSE_FILE = 'deploy/docker-compose.yml'
+        DEPLOY_ENV_FILE = '/opt/myblog/deploy/.env'
+        JENKINS_HOST_HOME = '/data/jenkins'
+    }
+
+    stages {
+        stage('Registry Preflight & Pull') {
+            steps {
+                script {
+                    env.TAG = params.IMAGE_TAG.trim()
+                    env.API_IMAGE = "${env.REGISTRY_HOST}/myblog-api:${env.TAG}"
+                    env.WEB_IMAGE = "${env.REGISTRY_HOST}/myblog-web:${env.TAG}"
+                    env.ADMIN_IMAGE = "${env.REGISTRY_HOST}/myblog-admin:${env.TAG}"
+                }
+                sh '''
+                    set -eu
+                    printf '%s' "$TAG" | grep -Eq '^[0-9]{8}-[0-9]{6}-[0-9a-f]{7}$' || {
+                        echo "IMAGE_TAG 格式错误: $TAG" >&2
+                        exit 1
+                    }
+
+                    mkdir -p "$(dirname "$REGISTRY_LOCK")"
+                    (
+                        flock -x 9
+
+                        registry_status=$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$REGISTRY_CONTAINER" 2>/dev/null || echo missing)
+                        if [ "$registry_status" != "healthy" ]; then
+                            echo "Registry 容器未就绪: $registry_status" >&2
+                            exit 1
+                        fi
+                        curl --fail --silent --show-error "http://$REGISTRY_API_HOST/v2/" >/dev/null
+
+                        for repository in myblog-api myblog-web myblog-admin; do
+                            digest=$(sh scripts/registry-api.sh digest "$REGISTRY_API_HOST" "$repository" "$TAG")
+                            printf '%s' "$digest" | grep -Eq '^sha256:[0-9a-f]{64}$' || {
+                                echo "Registry 镜像无效: $repository:$TAG" >&2
+                                exit 1
+                            }
+                            echo "$repository:$TAG -> $digest"
+                        done
+
+                        docker pull "$API_IMAGE"
+                        docker pull "$WEB_IMAGE"
+                        docker pull "$ADMIN_IMAGE"
+                    ) 9>"$REGISTRY_LOCK"
+
+                    configured_admin_route=$(sed -n 's/^ADMIN_ROUTE=//p' "$DEPLOY_ENV_FILE" | tail -n 1 | tr -d '\r')
+                    configured_admin_route=${configured_admin_route:-/admin}
+                    image_admin_route=$(docker image inspect --format '{{index .Config.Labels "com.myblog.admin-route"}}' "$ADMIN_IMAGE")
+                    if [ "$image_admin_route" != "$configured_admin_route" ]; then
+                        echo "ADMIN_ROUTE 不一致：镜像=$image_admin_route，部署配置=$configured_admin_route" >&2
+                        exit 1
+                    fi
+                '''
+            }
+        }
+
+        stage('Deploy') {
+            steps {
+                sh '''
+                    set -eu
+                    case "$WORKSPACE" in
+                        "$JENKINS_HOME"/*) ;;
+                        *) echo "WORKSPACE 不在 JENKINS_HOME 下，无法换算宿主机路径" >&2; exit 1 ;;
+                    esac
+                    relative_workspace=${WORKSPACE#"$JENKINS_HOME"}
+                    HOST_PROJECT_DIR="${JENKINS_HOST_HOME}${relative_workspace}" \
+                    API_IMAGE="$API_IMAGE" \
+                    WEB_IMAGE="$WEB_IMAGE" \
+                    ADMIN_IMAGE="$ADMIN_IMAGE" \
+                    docker compose --env-file "$DEPLOY_ENV_FILE" -f "$DEPLOY_COMPOSE_FILE" up -d --no-build
+                '''
+            }
+        }
+
+        stage('Health Check') {
+            steps {
+                sh '''
+                    set -eu
+                    for service in backend frontend-web frontend-admin nginx; do
+                        ready=false
+                        for attempt in $(seq 1 30); do
+                            container_id=$(docker compose --env-file "$DEPLOY_ENV_FILE" -f "$DEPLOY_COMPOSE_FILE" ps -q "$service")
+                            status=$(docker inspect --format '{{.State.Health.Status}}' "$container_id" 2>/dev/null || echo unknown)
+                            if [ "$status" = "healthy" ]; then
+                                echo "$service 已就绪"
+                                ready=true
+                                break
+                            fi
+                            echo "等待 $service 健康检查（当前: $status）... ($attempt/30)"
+                            sleep 5
+                        done
+                        if [ "$ready" != "true" ]; then
+                            echo "健康检查失败: $service" >&2
+                            exit 1
+                        fi
+                    done
+                    docker compose --env-file "$DEPLOY_ENV_FILE" -f "$DEPLOY_COMPOSE_FILE" ps
+                '''
+            }
+        }
+
+        stage('Record Release') {
+            steps {
+                sh '''
+                    set -eu
+                    state_directory=$(dirname "$DEPLOY_STATE_FILE")
+                    mkdir -p "$state_directory"
+                    temporary_state=$(mktemp "$state_directory/.myblog-current-release.XXXXXX")
+                    printf '%s\n' "$TAG" > "$temporary_state"
+                    mv "$temporary_state" "$DEPLOY_STATE_FILE"
+                    echo "已记录当前成功部署版本: $TAG"
+                '''
+            }
+        }
+    }
+
+    post {
+        success {
+            echo "部署成功：${env.TAG} 已上线并记录为当前版本。"
+        }
+        failure {
+            echo "部署失败，成功版本状态文件未更新；请检查容器日志后手工选择 tag 回滚。"
+            sh '''
+                docker compose --env-file "$DEPLOY_ENV_FILE" -f "$DEPLOY_COMPOSE_FILE" ps || true
+                docker compose --env-file "$DEPLOY_ENV_FILE" -f "$DEPLOY_COMPOSE_FILE" logs --tail=100 backend frontend-web frontend-admin nginx || true
+                echo "回滚命令："
+                echo "API_IMAGE=$REGISTRY_HOST/myblog-api:<TAG> WEB_IMAGE=$REGISTRY_HOST/myblog-web:<TAG> ADMIN_IMAGE=$REGISTRY_HOST/myblog-admin:<TAG> docker compose --env-file /opt/myblog/deploy/.env -f deploy/docker-compose.yml up -d --no-build"
+            '''
+        }
+    }
+}

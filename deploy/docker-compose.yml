@@ -1,0 +1,172 @@
+name: myblog
+
+# 生产部署：应用服务只使用 CI 推送的不可变镜像，禁止源码构建。
+services:
+  postgres:
+    image: ${POSTGRES_IMAGE:-postgres:16-alpine}
+    ports: ["127.0.0.1:15432:5432"]
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+      TZ: ${TZ:-Asia/Shanghai}
+    command: [postgres, -c, max_connections=30, -c, shared_buffers=256MB, -c, effective_cache_size=512MB, -c, work_mem=4MB]
+    volumes: [pg_data:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    mem_limit: 768m
+    networks: [blog-net]
+    restart: unless-stopped
+
+  redis:
+    image: ${REDIS_IMAGE:-redis:7-alpine}
+    ports: ["127.0.0.1:6379:6379"]
+    command:
+      - redis-server
+      - --appendonly
+      - "yes"
+      - --appendfsync
+      - everysec
+      - --requirepass
+      - ${REDIS_PASSWORD}
+      - --maxmemory
+      - 128mb
+      - --maxmemory-policy
+      - noeviction
+    volumes: [redis_data:/data]
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD}", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    mem_limit: 160m
+    networks: [blog-net]
+    restart: unless-stopped
+
+  backend:
+    image: ${API_IMAGE:?API_IMAGE must be provided by CD}
+    ports: ["127.0.0.1:8000:8000"]
+    environment:
+      APP_PORT: "8000"
+      TZ: ${TZ:-Asia/Shanghai}
+      DB_HOST: postgres
+      DB_PORT: "5432"
+      DB_USER: ${POSTGRES_USER}
+      DB_PASSWORD: ${POSTGRES_PASSWORD}
+      DB_NAME: ${POSTGRES_DB}
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+      REDIS_PASSWORD: ${REDIS_PASSWORD}
+      CONTENT_CACHE_ENABLED: ${CONTENT_CACHE_ENABLED:-true}
+      CONTENT_CACHE_TTL: ${CONTENT_CACHE_TTL:-6h}
+      CONTENT_CACHE_LOCK_TTL: ${CONTENT_CACHE_LOCK_TTL:-5s}
+      CONTENT_CACHE_WAIT_TIMEOUT: ${CONTENT_CACHE_WAIT_TIMEOUT:-1s}
+      ENGAGEMENT_STREAM_BATCH_SIZE: ${ENGAGEMENT_STREAM_BATCH_SIZE:-500}
+      ENGAGEMENT_STREAM_BLOCK_TIMEOUT: ${ENGAGEMENT_STREAM_BLOCK_TIMEOUT:-2s}
+      ENGAGEMENT_STREAM_CLAIM_IDLE: ${ENGAGEMENT_STREAM_CLAIM_IDLE:-30s}
+      ENGAGEMENT_STREAM_RETENTION: ${ENGAGEMENT_STREAM_RETENTION:-72h}
+      ENGAGEMENT_STREAM_LOCK_TTL: ${ENGAGEMENT_STREAM_LOCK_TTL:-30s}
+      ENGAGEMENT_STREAM_POLL_DELAY: ${ENGAGEMENT_STREAM_POLL_DELAY:-1s}
+      ENGAGEMENT_STREAM_TRIM_INTERVAL: ${ENGAGEMENT_STREAM_TRIM_INTERVAL:-1h}
+      SESSION_IDLE_TIMEOUT: ${SESSION_IDLE_TIMEOUT:-8h}
+      # 仅供旧镜像回滚，新版本不读取 JWT_SECRET。
+      JWT_SECRET: ${JWT_SECRET}
+      ENGAGEMENT_HASH_SECRET: ${ENGAGEMENT_HASH_SECRET}
+      VISITOR_IDENTITY_TTL: ${VISITOR_IDENTITY_TTL:-24h}
+      CORS_ORIGINS: ${CORS_ORIGINS}
+      OSS_ENDPOINT: ${OSS_ENDPOINT}
+      OSS_ACCESS_KEY_ID: ${OSS_ACCESS_KEY_ID}
+      OSS_ACCESS_KEY_SECRET: ${OSS_ACCESS_KEY_SECRET}
+      OSS_BUCKET: ${OSS_BUCKET}
+      OSS_CDN_DOMAIN: ${OSS_CDN_DOMAIN}
+      OSS_MAX_FILE_SIZE_MB: ${OSS_MAX_FILE_SIZE_MB:-10}
+      INIT_ADMIN_USERNAME: ${INIT_ADMIN_USERNAME:-admin}
+      # 生产必须显式配置强口令，缺失时直接报错（避免空密码静默接管种子管理员）
+      INIT_ADMIN_PASSWORD: ${INIT_ADMIN_PASSWORD:?INIT_ADMIN_PASSWORD must be set in deploy/.env}
+      LOG_PATH: /logs
+      # ARMS 应用监控 JVM 参数（可选，默认空即不启用；JDK_JAVA_OPTIONS 由 JVM 自动读取，
+      # 与 Dockerfile 中 JAVA_TOOL_OPTIONS 的堆参数叠加生效）
+      JDK_JAVA_OPTIONS: ${ARMS_AGENT_OPTS:-}
+    volumes:
+      - ${APP_LOG_DIR:-/data/myblog/logs}:/logs
+      # ARMS 探针目录（60MB 二进制不入库，需自行上传到宿主机；必须用宿主机绝对路径，
+      # CD 在 Jenkins 容器内执行，相对路径会按 Jenkins workspace 解析导致挂载错误）
+      - ${ARMS_AGENT_DIR:-/opt/myblog/deploy/AliyunJavaAgent}:/opt/arms
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - bash -c 'exec 3<>/dev/tcp/localhost/8000 && printf "GET /api/v1/health HTTP/1.0\r\n\r\n" >&3 && head -1 <&3 | grep -q " 200"'
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 90s
+    mem_limit: 1g
+    networks: [blog-net]
+    restart: unless-stopped
+
+  frontend-web:
+    image: ${WEB_IMAGE:?WEB_IMAGE must be provided by CD}
+    depends_on: [backend]
+    healthcheck:
+      test: ["CMD-SHELL", "wget --quiet --tries=1 --spider http://127.0.0.1/healthz || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+    mem_limit: 64m
+    networks: [blog-net]
+    restart: unless-stopped
+
+  frontend-admin:
+    image: ${ADMIN_IMAGE:?ADMIN_IMAGE must be provided by CD}
+    depends_on: [backend]
+    healthcheck:
+      test: ["CMD-SHELL", "wget --quiet --tries=1 --spider http://127.0.0.1/healthz || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+    mem_limit: 64m
+    networks: [blog-net]
+    restart: unless-stopped
+
+  nginx:
+    image: nginx:1.27-alpine
+    environment:
+      BLOG_DOMAIN: ${BLOG_DOMAIN}
+      ADMIN_ROUTE: ${ADMIN_ROUTE:-/admin}
+      JENKINS_ROUTE: ${JENKINS_ROUTE:-/jenkins}
+      TLS_CERT_FILE: ${TLS_CERT_FILE:-fullchain.pem}
+      TLS_KEY_FILE: ${TLS_KEY_FILE:-privkey.pem}
+      TZ: ${TZ:-Asia/Shanghai}
+    ports: ["80:80", "443:443"]
+    volumes:
+      - ${HOST_PROJECT_DIR:-..}/deploy/nginx/default.conf.template:/etc/nginx/templates/default.conf.template:ro
+      - ${TLS_CERT_DIR:-/opt/myblog/deploy/nginx/certs}:/etc/nginx/certs:ro
+    depends_on: [frontend-web, frontend-admin, backend]
+    healthcheck:
+      test: ["CMD-SHELL", "wget --quiet --tries=1 --no-check-certificate --spider https://127.0.0.1/healthz || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+    mem_limit: 128m
+    networks: [blog-net, jenkins-proxy]
+    restart: unless-stopped
+
+networks:
+  blog-net:
+    driver: bridge
+  jenkins-proxy:
+    name: myblog-jenkins-proxy
+    external: true
+
+volumes:
+  pg_data:
+  redis_data:

@@ -1,0 +1,92 @@
+# MyBlog 本地网关：仅监听 HTTP，不依赖域名、SSL 证书、Jenkins 或外部网络。
+limit_req_zone $binary_remote_addr zone=api_limit:10m rate=10r/s;
+limit_req_zone $binary_remote_addr zone=login_limit:10m rate=3r/m;
+limit_req_zone $binary_remote_addr zone=static_limit:10m rate=50r/s;
+limit_conn_zone $binary_remote_addr zone=conn_per_ip:10m;
+limit_req_status 429;
+limit_conn_status 429;
+
+server {
+    listen 80 default_server;
+    server_name _;
+
+    add_header X-Frame-Options "SAMEORIGIN" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    client_max_body_size 12m;
+
+    gzip on;
+    gzip_vary on;
+    gzip_min_length 1024;
+    gzip_types text/plain text/css application/json application/javascript image/svg+xml;
+
+    resolver 127.0.0.11 valid=10s ipv6=off;
+    set $api_upstream backend:8000;
+    set $web_upstream frontend-web:80;
+    set $admin_upstream frontend-admin:80;
+
+    location = /healthz {
+        access_log off;
+        default_type text/plain;
+        return 200 "ok\n";
+    }
+
+    location /api/v1/auth/login {
+        limit_req zone=login_limit burst=5 nodelay;
+        limit_conn conn_per_ip 5;
+        proxy_pass http://$api_upstream;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_connect_timeout 5s;
+        proxy_read_timeout 30s;
+        client_max_body_size 1m;
+    }
+
+    location /api/ {
+        limit_req zone=api_limit burst=20 nodelay;
+        limit_conn conn_per_ip 10;
+        proxy_pass http://$api_upstream;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_connect_timeout 5s;
+        proxy_read_timeout 30s;
+    }
+
+    location = ${ADMIN_ROUTE} {
+        return 308 ${ADMIN_ROUTE}/;
+    }
+
+    location ${ADMIN_ROUTE}/ {
+        limit_req zone=static_limit burst=100 nodelay;
+        limit_conn conn_per_ip 20;
+        rewrite ^${ADMIN_ROUTE}/?(.*)$ /$1 break;
+        proxy_pass http://$admin_upstream;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_connect_timeout 5s;
+        proxy_read_timeout 30s;
+    }
+
+    location / {
+        limit_req zone=static_limit burst=100 nodelay;
+        limit_conn conn_per_ip 20;
+        proxy_pass http://$web_upstream$request_uri;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_connect_timeout 5s;
+        proxy_read_timeout 30s;
+    }
+
+    error_page 429 = @rate_limited;
+    location @rate_limited {
+        default_type application/json;
+        return 429 '{"code":429,"message":"请求过于频繁，请稍后再试"}';
+    }
+}

@@ -1,0 +1,76 @@
+# ============== 敏感配置（每个开发者各自维护，不要提交） ==============
+.env
+.env.*
+!.env.example
+application-dev.yml
+
+# ============== Python ==============
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+.venv/
+venv/
+env/
+ENV/
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+.tox/
+.nox/
+dist/
+build/
+target/
+*.egg
+*.log
+
+# ============== Node / Frontend ==============
+node_modules/
+dist/
+dist-ssr/
+*.local
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+*.tsbuildinfo
+
+# ============== IDE / 编辑器 ==============
+.idea/
+.kimi-code/
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~
+
+# ============== 临时文件 ==============
+*.tmp
+*.bak
+*.swp
+.cache/
+.m2/
+tmp/
+temp/
+logs/
+.ci-image-context/
+
+# SSL 证书与私钥（不入库，部署时放置）
+nginx/certs/
+deploy/nginx/certs/
+
+# 阿里云 ARMS 探针（60MB 二进制，不入库，部署时放置）
+deploy/AliyunJavaAgent/
+
+# 本地压测工具与结果（jmx、jtl 与 HTML 报告，不入库）
+/perf/
+
+# ============== 本地文章资料（不纳入版本控制） ==============
+/article/

@@ -1,0 +1,85 @@
+server:
+  port: ${APP_PORT:8000}
+  forward-headers-strategy: framework
+spring:
+  application.name: myblog-api
+  flyway:
+    # 存量库（无 flyway_schema_history）首次启动时以 V1 为基线标记已应用，不重复执行基线脚本；
+    # 全新空库则完整执行 V1__baseline.sql 完成初始化。后续变更一律新增 V2__xxx.sql。
+    enabled: true
+    baseline-on-migrate: true
+    baseline-version: 1
+    validate-on-migrate: true
+  datasource:
+    url: jdbc:postgresql://${DB_HOST:localhost}:${DB_PORT:5432}/${DB_NAME:myblog}
+    username: ${DB_USER:postgres}
+    password: ${DB_PASSWORD:1234}
+    hikari:
+      connection-timeout: 10000
+      validation-timeout: 3000
+  data.redis:
+    host: ${REDIS_HOST:localhost}
+    port: ${REDIS_PORT:6379}
+    password: ${REDIS_PASSWORD:}
+    database: ${REDIS_DB:0}
+  servlet.multipart:
+    max-file-size: ${OSS_MAX_FILE_SIZE_MB:10}MB
+    max-request-size: ${OSS_MAX_REQUEST_SIZE_MB:12}MB
+  jackson:
+    property-naming-strategy: SNAKE_CASE
+    default-property-inclusion: non_null
+management.endpoints.web.exposure.include: health,info
+management.endpoint.health.probes.enabled: true
+springdoc:
+  api-docs:
+    enabled: true
+    path: /v3/api-docs
+    version: OPENAPI_3_0
+  swagger-ui:
+    enabled: true
+    path: /swagger-ui.html
+    operations-sorter: method
+    tags-sorter: alpha
+    display-request-duration: true
+    persist-authorization: true
+    try-it-out-enabled: true
+    filter: true
+mybatis-plus:
+  type-handlers-package: com.myblog.infrastructure.persistence.handler
+  configuration:
+    map-underscore-to-camel-case: true
+  global-config.banner: false
+app:
+  session:
+    idle-timeout: ${SESSION_IDLE_TIMEOUT:8h}
+  content-cache:
+    enabled: ${CONTENT_CACHE_ENABLED:true}
+    ttl: ${CONTENT_CACHE_TTL:6h}
+    lock-ttl: ${CONTENT_CACHE_LOCK_TTL:5s}
+    wait-timeout: ${CONTENT_CACHE_WAIT_TIMEOUT:1s}
+  engagement-stream:
+    batch-size: ${ENGAGEMENT_STREAM_BATCH_SIZE:500}
+    block-timeout: ${ENGAGEMENT_STREAM_BLOCK_TIMEOUT:2s}
+    claim-idle: ${ENGAGEMENT_STREAM_CLAIM_IDLE:30s}
+    retention: ${ENGAGEMENT_STREAM_RETENTION:72h}
+    lock-ttl: ${ENGAGEMENT_STREAM_LOCK_TTL:30s}
+    poll-delay: ${ENGAGEMENT_STREAM_POLL_DELAY:1s}
+    trim-interval: ${ENGAGEMENT_STREAM_TRIM_INTERVAL:1h}
+  cors-origins: ${CORS_ORIGINS:http://localhost:5173,http://localhost:5174,http://127.0.0.1:5173,http://127.0.0.1:5174}
+  rate-limit-per-minute: ${RATE_LIMIT_PER_MINUTE:60}
+  login-rate-limit-per-minute: ${LOGIN_RATE_LIMIT_PER_MINUTE:5}
+  oss-endpoint: ${OSS_ENDPOINT:}
+  oss-access-key-id: ${OSS_ACCESS_KEY_ID:}
+  oss-access-key-secret: ${OSS_ACCESS_KEY_SECRET:}
+  oss-bucket: ${OSS_BUCKET:}
+  oss-cdn-domain: ${OSS_CDN_DOMAIN:}
+  oss-max-file-size-mb: ${OSS_MAX_FILE_SIZE_MB:10}
+  initial-admin-username: ${INIT_ADMIN_USERNAME:admin}
+  initial-admin-password: ${INIT_ADMIN_PASSWORD:admin123} # 未配置时兜底 admin123，仅用于首次建号/种子接管，生产务必显式配置强口令
+  engagement-hash-secret: ${ENGAGEMENT_HASH_SECRET}
+  visitor-identity-ttl: ${VISITOR_IDENTITY_TTL:24h}
+  # 生产默认强制 Secure（仅 HTTPS 发送）；本地纯 HTTP 调试由 application-dev.yml 覆盖为 false
+  visitor-cookie-secure: true
+server.tomcat.threads:
+  max: ${TOMCAT_MAX_THREADS:50}
+  min-spare: ${TOMCAT_MIN_SPARE_THREADS:5}

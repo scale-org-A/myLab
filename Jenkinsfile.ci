@@ -1,0 +1,247 @@
+// ============================================================
+// MyBlog CI：流水线支持分支校验；生产 Multibranch Job 只索引 PR 合并后的 master。
+// Jenkins 节点需能访问 docker.sock，并通过 myblog-cicd 网络访问 registry:5000。
+// ============================================================
+pipeline {
+    agent none
+
+    options {
+        timestamps()
+        disableConcurrentBuilds()
+        buildDiscarder(logRotator(numToKeepStr: '20'))
+    }
+
+    environment {
+        REGISTRY_HOST = '127.0.0.1:5000'
+        REGISTRY_API_HOST = 'registry:5000'
+        REGISTRY_LOCK = '/var/jenkins_home/locks/myblog-registry.lock'
+        DEPLOY_ENV_FILE = '/opt/myblog/deploy/.env'
+    }
+
+    stages {
+        stage('Prepare') {
+            agent any
+            steps {
+                script {
+                    env.DOCKER_SOCKET_GID = sh(
+                        returnStdout: true,
+                        script: '''
+                            set -eu
+                            configured_gid=${DOCKER_GID:-}
+                            socket_gid=$(stat -c '%g' /var/run/docker.sock)
+                            printf '%s' "$configured_gid" | grep -Eq '^[0-9]+$' || {
+                                echo 'DOCKER_GID 未配置或不是数字' >&2
+                                exit 1
+                            }
+                            [ "$configured_gid" = "$socket_gid" ] || {
+                                echo "DOCKER_GID=$configured_gid 与 docker.sock GID=$socket_gid 不一致" >&2
+                                exit 1
+                            }
+                            printf '%s' "$socket_gid"
+                        '''
+                    ).trim()
+                    env.ADMIN_ROUTE = sh(
+                        returnStdout: true,
+                        script: '''
+                            set -eu
+                            route=$(sed -n 's/^ADMIN_ROUTE=//p' "$DEPLOY_ENV_FILE" | tail -n 1 | tr -d '\\r')
+                            route=${route:-/admin}
+                            printf '%s' "$route" | grep -Eq '^/[A-Za-z0-9._~-]+(/[A-Za-z0-9._~-]+)*$' || {
+                                echo "ADMIN_ROUTE 格式错误: $route" >&2
+                                exit 1
+                            }
+                            printf '%s' "$route"
+                        '''
+                    ).trim()
+                }
+            }
+        }
+
+        stage('Backend CI') {
+            agent any
+            steps {
+                script {
+                    // Declarative agent 无法安全读取运行期 GID，改在节点内启动 Maven 容器。
+                    docker.image('maven:3.9-eclipse-temurin-21').inside(
+                        "-v /var/run/docker.sock:/var/run/docker.sock " +
+                        // 缓存必须挂到 /home/ubuntu/.m2：inside() 强制以 -u 1000:1000（镜像内
+                        // ubuntu 用户，home=/home/ubuntu）运行，Maven 本地仓库在其 home 下，
+                        // 挂 /root/.m2 永远不会被读到（PR #16 的误判，当时的问题只是镜像 id 变了）。
+                        "-v /data/jenkins/.m2:/home/ubuntu/.m2 " +
+                        "--group-add ${env.DOCKER_SOCKET_GID}"
+                    ) {
+                        dir('backend-java') {
+                            // verify 包含 Checkstyle、单测、*IT 集成测试、SpotBugs 与 JaCoCo。
+                            // 使用项目内的 maven-settings.xml（aliyun 镜像），本地仓库走宿主机缓存挂载。
+                            // MAVEN_OPTS 限制 Maven 主 JVM 堆上限（CI 服务器内存有限）。
+                            sh 'MAVEN_OPTS="-Xmx512m" mvn -B verify -s docker/maven-settings.xml'
+                        }
+                    }
+                }
+                stash name: 'backend-artifact',
+                      includes: 'backend-java/target/myblog-backend-*.jar'
+            }
+            post {
+                always {
+                    junit allowEmptyResults: true,
+                          testResults: 'backend-java/target/surefire-reports/*.xml, backend-java/target/failsafe-reports/*.xml'
+                    recordCoverage enabledForFailure: true,
+                                   tools: [[parser: 'JACOCO',
+                                            pattern: 'backend-java/target/site/jacoco/jacoco.xml']]
+                }
+            }
+        }
+
+        stage('Frontend CI') {
+            parallel {
+                stage('blog (myblog/)') {
+                    agent {
+                        docker {
+                            image 'node:20-alpine'
+                            reuseNode true
+                        }
+                    }
+                    steps {
+                        dir('myblog') {
+                            sh 'npm ci --no-audit --no-fund'
+                            sh 'npm run lint'
+                            sh 'npm run build'
+                        }
+                        stash name: 'web-artifact', includes: 'myblog/dist/**'
+                    }
+                }
+
+                stage('admin (admin/)') {
+                    agent {
+                        docker {
+                            image 'node:20-alpine'
+                            reuseNode true
+                        }
+                    }
+                    steps {
+                        dir('admin') {
+                            sh 'npm ci --no-audit --no-fund'
+                            sh 'VITE_ADMIN_ROUTE="$ADMIN_ROUTE" npm run lint'
+                            sh 'VITE_ADMIN_ROUTE="$ADMIN_ROUTE" npm run build'
+                        }
+                        stash name: 'admin-artifact', includes: 'admin/dist/**'
+                    }
+                }
+            }
+        }
+
+        stage('Build Images') {
+            when {
+                branch 'master'
+            }
+            agent any
+            steps {
+                unstash 'backend-artifact'
+                unstash 'web-artifact'
+                unstash 'admin-artifact'
+                script {
+                    env.RELEASE_TAG = sh(
+                        returnStdout: true,
+                        script: 'printf "%s-%s" "$(TZ=Asia/Shanghai date +%Y%m%d-%H%M%S)" "$(git rev-parse --short=7 HEAD)"'
+                    ).trim()
+                    env.RELEASE_CREATED = sh(
+                        returnStdout: true,
+                        script: 'date -u +%Y-%m-%dT%H:%M:%SZ'
+                    ).trim()
+                    env.RELEASE_REVISION = sh(
+                        returnStdout: true,
+                        script: 'git rev-parse HEAD'
+                    ).trim()
+                }
+                sh '''
+                    set -eu
+                    rm -rf .ci-image-context
+                    mkdir -p .ci-image-context/backend .ci-image-context/web .ci-image-context/admin
+
+                    backend_jar=$(find backend-java/target -maxdepth 1 -type f -name 'myblog-backend-*.jar' ! -name '*.original' | head -n 1)
+                    test -n "$backend_jar"
+                    cp "$backend_jar" .ci-image-context/backend/app.jar
+                    cp -R myblog/dist .ci-image-context/web/dist
+                    cp myblog/nginx.conf .ci-image-context/web/nginx.conf
+                    cp -R admin/dist .ci-image-context/admin/dist
+                    cp admin/nginx.conf .ci-image-context/admin/nginx.conf
+
+                    docker build \
+                      --build-arg OCI_VERSION="$RELEASE_TAG" \
+                      --build-arg OCI_REVISION="$RELEASE_REVISION" \
+                      --build-arg OCI_CREATED="$RELEASE_CREATED" \
+                      -f deploy/images/backend.Dockerfile \
+                      -t "$REGISTRY_HOST/myblog-api:$RELEASE_TAG" \
+                      .ci-image-context/backend
+
+                    docker build \
+                      --build-arg OCI_VERSION="$RELEASE_TAG" \
+                      --build-arg OCI_REVISION="$RELEASE_REVISION" \
+                      --build-arg OCI_CREATED="$RELEASE_CREATED" \
+                      -f deploy/images/web.Dockerfile \
+                      -t "$REGISTRY_HOST/myblog-web:$RELEASE_TAG" \
+                      .ci-image-context/web
+
+                    docker build \
+                      --build-arg OCI_VERSION="$RELEASE_TAG" \
+                      --build-arg OCI_REVISION="$RELEASE_REVISION" \
+                      --build-arg OCI_CREATED="$RELEASE_CREATED" \
+                      --build-arg ADMIN_ROUTE="$ADMIN_ROUTE" \
+                      -f deploy/images/admin.Dockerfile \
+                      -t "$REGISTRY_HOST/myblog-admin:$RELEASE_TAG" \
+                      .ci-image-context/admin
+                '''
+            }
+            post {
+                always {
+                    sh 'rm -rf .ci-image-context || true'
+                }
+            }
+        }
+
+        stage('Push Images') {
+            when {
+                branch 'master'
+            }
+            agent any
+            steps {
+                sh '''
+                    set -eu
+                    mkdir -p "$(dirname "$REGISTRY_LOCK")"
+                    (
+                        flock -x 9
+                        docker push "$REGISTRY_HOST/myblog-api:$RELEASE_TAG"
+                        docker push "$REGISTRY_HOST/myblog-web:$RELEASE_TAG"
+                        docker push "$REGISTRY_HOST/myblog-admin:$RELEASE_TAG"
+
+                        sh scripts/registry-api.sh digest "$REGISTRY_API_HOST" myblog-api "$RELEASE_TAG"
+                        sh scripts/registry-api.sh digest "$REGISTRY_API_HOST" myblog-web "$RELEASE_TAG"
+                        sh scripts/registry-api.sh digest "$REGISTRY_API_HOST" myblog-admin "$RELEASE_TAG"
+                    ) 9>"$REGISTRY_LOCK"
+
+                    cat > release.env <<EOF
+RELEASE_TAG=$RELEASE_TAG
+RELEASE_REVISION=$RELEASE_REVISION
+RELEASE_CREATED=$RELEASE_CREATED
+EOF
+                '''
+                archiveArtifacts artifacts: 'release.env', fingerprint: true
+            }
+        }
+    }
+
+    post {
+        success {
+            script {
+                if (env.BRANCH_NAME == 'master') {
+                    echo "CI 通过，可部署镜像版本：${env.RELEASE_TAG}"
+                } else {
+                    echo 'CI 通过：当前分支不构建部署镜像。'
+                }
+            }
+        }
+        failure {
+            echo 'CI 失败：未产生可部署版本。'
+        }
+    }
+}
